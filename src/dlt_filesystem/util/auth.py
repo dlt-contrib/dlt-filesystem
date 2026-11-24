@@ -13,16 +13,31 @@ AZURE_DFS_LABEL = ".dfs."
 #: The two URI options that make up a static S3 credential.
 S3_KEY_OPTIONS = frozenset({"access_key_id", "secret_access_key"})
 #: Spellings that also name a key, though the URI does not take them: dlt's own
-#: credential field names, and a session token. Naming one keeps the strict rule, so
-#: the URI fails rather than silently using the environment's credentials.
+#: credential field names, and a session token. Naming one without both keys keeps
+#: the strict rule, so the URI fails rather than silently using the environment's
+#: credentials. Beside both keys, each is refused as an option the URI does not take.
 S3_KEY_ALIASES = frozenset(
     {"aws_access_key_id", "aws_secret_access_key", "aws_session_token", "session_token"}
 )
-#: The only options a URI without keys may name. Any other is refused, so a
-#: misspelled option cannot leave the default endpoint, region or credentials in
-#: place unnoticed. Neither may be named blank: an empty endpoint would otherwise
-#: send the request to AWS itself.
+#: The only options a URI without keys may name, and the only ones a URI with keys
+#: may name beside them. Any other is refused, so a misspelled option cannot leave
+#: the default endpoint, region or credentials in place unnoticed. Neither may be
+#: named blank: an empty endpoint would otherwise send the request to AWS itself.
 S3_KEYLESS_OPTIONS = ("endpoint_url", "region")
+#: This package's own run-option vocabulary: the names a `dlt_source`
+#: implementation here declares by name in its own signature, and the only names
+#: `consumed_run_options()` (`source/base.py`) reports back to omniload. Every
+#: other name in omniload's own run vocabulary is omniload's business, not this
+#: package's, and is filtered out before a `dlt_source` call is ever made
+#: (`omniload/api.py`), so it never reaches this package at all. The query string
+#: is a second carrier for these names, so `strip_run_options` (`source/model.py`)
+#: keeps them from a filesystem constructor, and a URI with S3 keys may carry them
+#: without being refused.
+PACKAGE_OPTION_KEYS: frozenset = frozenset(
+    {"filesystem_incremental", "column_types", "reader_hints"}
+)
+#: Every option a URI with both S3 keys may name.
+_S3_KEYED_OPTIONS = S3_KEY_OPTIONS.union(S3_KEYLESS_OPTIONS, PACKAGE_OPTION_KEYS)
 
 
 def _first(params: dict[str, list[str]], key: str) -> Optional[str]:
@@ -52,41 +67,54 @@ def s3_static_keys(
 
     ``named_options`` is the set :func:`query_option_names` returns for the raw
     query. ``None`` means the caller offers no such set, which keeps the strict
-    rule: both keys are required. With a set, a query that names neither key
-    returns ``None``, and the client resolves credentials through the AWS SDK's
-    default chain, which starts with the environment (session token included). A
-    key that is named, even blank, under its own name or an alias in
-    ``S3_KEY_ALIASES``, or present in ``params``, makes the pair required, so half
-    a credential is still refused. Without keys, ``named_options`` may hold only
-    ``S3_KEYLESS_OPTIONS``: any other option is refused by name with
+    rule: both keys are required, and no other option is checked. With a set, a
+    query that names neither key returns ``None``, and the client resolves
+    credentials through the AWS SDK's default chain, which starts with the
+    environment (session token included). A key that is named, even blank, under
+    its own name or an alias in ``S3_KEY_ALIASES``, or present in ``params``,
+    makes the pair required, so half a credential is still refused.
+
+    With a set, the query may name only ``S3_KEYLESS_OPTIONS`` besides the keys,
+    whether or not it carries them: any other option is refused by name with
     :class:`~dlt_filesystem.error.UnknownConnectorOption`, and a named but blank
-    ``endpoint_url`` or ``region`` is refused too.
+    ``endpoint_url`` or ``region`` is refused too. With both keys, the names in
+    ``PACKAGE_OPTION_KEYS`` are let through unread, and a session token is refused
+    rather than dropped, since the URI does not take one.
     """
     access_key_id = _first(params, "access_key_id")
     secret_access_key = _first(params, "secret_access_key")
-    if (
+    keyless = (
         named_options is not None
         and not ((S3_KEY_OPTIONS | S3_KEY_ALIASES) & named_options)
         and access_key_id is None
         and secret_access_key is None
-    ):
-        unknown = sorted(set(named_options) - set(S3_KEYLESS_OPTIONS))
-        if unknown:
-            raise UnknownConnectorOption(
-                unknown,
-                connector,
+    )
+    keys: Optional[tuple[str, str]] = None
+    if not keyless:
+        if not access_key_id:
+            raise MissingConnectorOption("access_key_id", connector)
+        if not secret_access_key:
+            raise MissingConnectorOption("secret_access_key", connector)
+        keys = access_key_id, secret_access_key
+    if named_options is not None:
+        if keyless:
+            unknown = sorted(set(named_options) - set(S3_KEYLESS_OPTIONS))
+            detail = (
                 f"Without keys it reads only {', '.join(S3_KEYLESS_OPTIONS)}; "
-                "with keys, name both access_key_id and secret_access_key.",
+                "with keys, name both access_key_id and secret_access_key."
             )
+        else:
+            unknown = sorted(set(named_options) - _S3_KEYED_OPTIONS)
+            detail = (
+                "With keys it reads only access_key_id, secret_access_key, "
+                f"{' and '.join(S3_KEYLESS_OPTIONS)}, and takes no session token."
+            )
+        if unknown:
+            raise UnknownConnectorOption(unknown, connector, detail)
         for option in S3_KEYLESS_OPTIONS:
             if option in named_options and not _first(params, option):
                 raise MissingConnectorOption(option, connector)
-        return None
-    if not access_key_id:
-        raise MissingConnectorOption("access_key_id", connector)
-    if not secret_access_key:
-        raise MissingConnectorOption("secret_access_key", connector)
-    return access_key_id, secret_access_key
+    return keys
 
 
 def s3_filesystem_kwargs(

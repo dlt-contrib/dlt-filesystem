@@ -470,6 +470,75 @@ def test_s3_source_refuses_an_unknown_option_without_keys(query, unknown):
         S3Source().dlt_source(f"s3://bucket/data.csv?{query}", "")
 
 
+@pytest.mark.parametrize(
+    ("query", "unknown"),
+    [
+        ("endpont_url=http://x:1", "endpont_url"),
+        ("session_token=TOKEN", "session_token"),
+        ("aws_session_token=TOKEN", "aws_session_token"),
+        ("foo=bar", "foo"),
+        ("Region=eu-west-1", "Region"),
+        ("layout=x", "layout"),
+    ],
+)
+def test_s3_source_refuses_an_unknown_option_beside_both_keys(query, unknown):
+    """With keys the URI reads only them, the endpoint and the region, so anything
+    else would be dropped and the read sent to AWS with keys meant elsewhere."""
+    with pytest.raises(
+        UnknownConnectorOption,
+        match=rf"^S3 does not recognise the URI option\(s\) {unknown}\. With keys",
+    ):
+        S3Source().dlt_source(
+            f"s3://bucket/data.csv?access_key_id=KEY&secret_access_key=SECRET&{query}",
+            "",
+        )
+
+
+@pytest.mark.parametrize(
+    ("query", "missing"),
+    [("endpoint_url=", "endpoint_url"), ("region=", "region")],
+)
+def test_s3_source_refuses_a_blank_endpoint_or_region_beside_both_keys(query, missing):
+    with pytest.raises(MissingConnectorOption, match=f"^{missing} is required"):
+        S3Source().dlt_source(
+            f"s3://bucket/data.csv?access_key_id=KEY&secret_access_key=SECRET&{query}",
+            "",
+        )
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "filesystem_incremental=true",
+        "column_types=" + quote('{"id": "bigint"}'),
+        "reader_hints=" + quote('{"header": 0}'),
+    ],
+)
+def test_s3_source_with_keys_still_ignores_this_packages_run_options(query):
+    """The S3 source takes these from its keyword arguments only; beside keys the
+    query copy is neither refused nor read, as before."""
+    with (
+        patch("pyarrow.fs.S3FileSystem", return_value=FakeArrowS3Filesystem()),
+        patch("dlt_filesystem.source.core.resource_for_reader") as build_resource,
+    ):
+        S3Source().dlt_source(
+            f"s3://bucket/data.csv?access_key_id=KEY&secret_access_key=SECRET&{query}",
+            "",
+        )
+    reference = build_resource.call_args.args[0]
+    assert reference.filesystem_incremental is False
+    assert reference.column_types is None
+
+
+def test_r2_source_with_keys_still_ignores_unknown_options():
+    """R2 offers no option names to check, so it keeps the strict both-keys rule."""
+    assert _arrow_kwargs_for(
+        R2Source(),
+        "r2://bucket/data.csv?access_key_id=KEY&secret_access_key=SECRET"
+        "&session_token=TOKEN&foo=bar",
+    ) == [{"access_key": "KEY", "secret_key": "SECRET"}]
+
+
 def test_unknown_connector_option_is_a_missing_connector_option():
     """Callers that handle an unusable set of URI options catch both refusals."""
     assert issubclass(UnknownConnectorOption, MissingConnectorOption)

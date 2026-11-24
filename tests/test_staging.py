@@ -148,6 +148,72 @@ def test_filesystem_for_refuses_an_unknown_s3_option_without_keys(query, unknown
         )
 
 
+@pytest.mark.parametrize(
+    ("query", "unknown"),
+    [
+        ("endpont_url=http://x:1", "endpont_url"),
+        ("session_token=TOKEN", "session_token"),
+        ("aws_session_token=TOKEN", "aws_session_token"),
+        ("foo=bar", "foo"),
+    ],
+)
+def test_filesystem_for_refuses_an_unknown_s3_option_beside_both_keys(query, unknown):
+    with pytest.raises(
+        UnknownConnectorOption, match=rf"option\(s\) {unknown}\. With keys"
+    ):
+        _filesystem_for(
+            RemoteObject.from_uri(
+                "s3://bucket/path/database.duckdb"
+                f"?access_key_id=KEY&secret_access_key=SECRET&{query}"
+            )
+        )
+
+
+def test_filesystem_for_refuses_a_blank_s3_endpoint_beside_both_keys():
+    with pytest.raises(MissingConnectorOption, match="^endpoint_url is required"):
+        _filesystem_for(
+            RemoteObject.from_uri(
+                "s3://bucket/path/database.duckdb"
+                "?access_key_id=KEY&secret_access_key=SECRET&endpoint_url="
+            )
+        )
+
+
+def test_filesystem_for_passes_s3_keys_with_endpoint_and_region(mocker):
+    filesystem = mocker.patch("s3fs.S3FileSystem")
+    _filesystem_for(
+        RemoteObject.from_uri(
+            "s3://bucket/path/database.duckdb?access_key_id=KEY"
+            "&secret_access_key=SECRET&endpoint_url=http://localhost:9000"
+            "&region=eu-west-1"
+        )
+    )
+    filesystem.assert_called_once_with(
+        use_listings_cache=False,
+        key="KEY",
+        secret="SECRET",  # noqa: S106
+        endpoint_url="http://localhost:9000",
+        client_kwargs={"region_name": "eu-west-1"},
+    )
+
+
+def test_filesystem_for_keeps_r2_strict_and_unchecked(mocker):
+    """R2 records no option names, so it keeps the both-keys rule and its options
+    go unchecked, as before."""
+    filesystem = mocker.patch("s3fs.S3FileSystem")
+    _filesystem_for(
+        RemoteObject.from_uri(
+            "r2://bucket/path/database.duckdb"
+            "?access_key_id=KEY&secret_access_key=SECRET&foo=bar"
+        )
+    )
+    filesystem.assert_called_once_with(
+        use_listings_cache=False,
+        key="KEY",
+        secret="SECRET",  # noqa: S106
+    )
+
+
 def test_remote_object_records_named_options_for_s3_only():
     assert RemoteObject.from_uri(
         "s3://bucket/object?access_key_id=&region=x"
