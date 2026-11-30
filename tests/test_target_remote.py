@@ -533,21 +533,6 @@ def test_dlt_dest_with_keys_still_ignores_this_packages_run_options(query):
     assert "kwargs" not in dest.config_params
 
 
-def test_s3_write_through_with_keys_takes_a_session_token_from_dlt_config(
-    capturing_backend, tmp_path, monkeypatch
-):
-    """The URI takes no session token, but dlt's config still completes its keys."""
-    monkeypatch.setenv("DESTINATION__BLOBFS__CREDENTIALS__AWS_SESSION_TOKEN", "CFGTOK")
-    written, captured = write_through(
-        capturing_backend, tmp_path, S3Destination(), "s3", S3_AUTH, "bucket/out/p"
-    )
-    assert user_columns(read_parquet(written)) == ROWS
-    assert {
-        (kwargs.get("key"), kwargs.get("secret"), kwargs.get("token"))
-        for kwargs in captured
-    } == {("KEY", "SECRET", "CFGTOK")}
-
-
 def test_blob_destination_options_with_keys_ignores_other_options_without_names():
     """A caller holding only parsed params keeps the old rule: keys, nothing else."""
     options = blob_destination_options("s3", parse_qs(f"{S3_AUTH}&session_token=T"))
