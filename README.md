@@ -183,12 +183,14 @@ or `regoin` does not run the job against AWS's default endpoint and region, and 
 `session_token` next to both keys is refused rather than dropped. Temporary
 credentials go through the environment with no keys in the URI, or, for the
 destination, through dlt's configuration. A blank `endpoint_url=` or `region=` is
-an error too. A URI with both keys may also carry `filesystem_incremental`,
-`column_types` and `reader_hints`, this package's own option names, which the S3
-source takes as arguments rather than from the query. This applies to the S3
-source, destination and object staging. `r2://` keeps requiring both keys, since
-the AWS default chain does not hold R2 credentials, and it refuses no other option
-by name.
+an error too. This applies to the S3 source, destination and object staging. A URI
+with both keys may also carry `filesystem_incremental`, `column_types` and
+`reader_hints`, this package's own option names, and none of these paths reads them
+from the query: the S3 source takes them as arguments, and the destination and
+object staging do not use them. `r2://` keeps requiring both keys, since the AWS
+default chain does not hold R2 credentials, and it refuses no other option by name.
+A caller of `blob_destination_options` that passes no option names gets the same
+both-keys rule for any non-empty S3 query, and no other option is refused by name.
 
 The destination classes are adapters rather than dlt destination factories. They
 expose `dlt_dest`, `dlt_run_params` and `post_load`, the interface omniload calls,

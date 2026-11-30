@@ -159,9 +159,9 @@ class BlobStorageDestination(abc.ABC):
         and leave the keys to the default chain, the second is refused, and so is a
         query, with or without keys, that names any other option (beside both keys,
         ``filesystem_incremental``, ``column_types`` and ``reader_hints`` are let
-        through). Without it (``None``) a non-empty S3 query needs both keys, as it
-        always has, and no other option is refused by name, though an
-        ``endpoint_url`` is still checked as above.
+        through, and the destination does not use them). Without it (``None``) a
+        non-empty S3 query needs both keys, as it always has, and no other option is
+        refused by name, though an ``endpoint_url`` is still checked as above.
         """
         if not params and not named:
             return {}
