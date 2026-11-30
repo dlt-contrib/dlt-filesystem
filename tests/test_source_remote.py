@@ -528,6 +528,7 @@ def test_s3_source_with_keys_still_ignores_this_packages_run_options(query):
     reference = build_resource.call_args.args[0]
     assert reference.filesystem_incremental is False
     assert reference.column_types is None
+    assert reference.hints == {}
 
 
 def test_r2_source_with_keys_still_ignores_unknown_options():
