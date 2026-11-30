@@ -190,7 +190,8 @@ from the query: the S3 source takes them as arguments, and the destination and
 object staging do not use them. `r2://` keeps requiring both keys, since the AWS
 default chain does not hold R2 credentials, and it refuses no other option by name.
 A caller of `blob_destination_options` that passes no option names gets the same
-both-keys rule for any non-empty S3 query, and no other option is refused by name.
+both-keys rule, and no other option is refused by name. It sees only options that
+carry a value, so a query of blank options such as `access_key_id=` reads as empty.
 
 The destination classes are adapters rather than dlt destination factories. They
 expose `dlt_dest`, `dlt_run_params` and `post_load`, the interface omniload calls,
