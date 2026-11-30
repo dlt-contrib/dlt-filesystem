@@ -417,12 +417,13 @@ def test_s3_keyed_uri_leaves_unset_fields_to_dlt_config(
     assert {
         (
             kwargs.get("key"),
+            kwargs.get("secret"),
             kwargs.get("token"),
             kwargs.get("endpoint_url"),
             kwargs.get("client_kwargs", {}).get("region_name"),
         )
         for kwargs in captured
-    } == {("K", "CFGTOKEN", "http://localhost:9000", "ap-southeast-2")}
+    } == {("K", "S", "CFGTOKEN", "http://localhost:9000", "ap-southeast-2")}
 
 
 @pytest.mark.parametrize(

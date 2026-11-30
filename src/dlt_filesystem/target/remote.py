@@ -160,7 +160,8 @@ class BlobStorageDestination(abc.ABC):
         query, with or without keys, that names any other option (beside both keys,
         ``filesystem_incremental``, ``column_types`` and ``reader_hints`` are let
         through). Without it (``None``) a non-empty S3 query needs both keys, as it
-        always has, and other options go unchecked.
+        always has, and no other option is refused by name, though an
+        ``endpoint_url`` is still checked as above.
         """
         if not params and not named:
             return {}
@@ -356,8 +357,9 @@ def blob_destination_options(
     values from ``params``, so without ``named`` and ``named_options`` a query whose
     options are all blank (``access_key_id=``) reads here as an empty query and
     returns no options, and a non-empty S3 query needs both keys and has no other
-    option checked. A caller holding the raw query passes both, computed as
-    ``dlt_dest`` does, to get the same behaviour as ``dlt_dest``.
+    option refused by name (an ``endpoint_url`` is still checked to be a URL). A
+    caller holding the raw query passes both, computed as ``dlt_dest`` does, to
+    get the same behaviour as ``dlt_dest``.
     """
     builder_class = _CREDENTIAL_BUILDERS.get(protocol)
     if builder_class is None:

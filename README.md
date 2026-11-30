@@ -187,8 +187,8 @@ an error too. A URI with both keys may also carry `filesystem_incremental`,
 `column_types` and `reader_hints`, this package's own option names, which the S3
 source takes as arguments rather than from the query. This applies to the S3
 source, destination and object staging. `r2://` keeps requiring both keys, since
-the AWS default chain does not hold R2 credentials, and its other options are not
-checked.
+the AWS default chain does not hold R2 credentials, and it refuses no other option
+by name.
 
 The destination classes are adapters rather than dlt destination factories. They
 expose `dlt_dest`, `dlt_run_params` and `post_load`, the interface omniload calls,
