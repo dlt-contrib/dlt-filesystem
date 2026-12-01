@@ -114,9 +114,11 @@ class BlobStorageDestination(abc.ABC):
         carries half a credential asked for that credential to be used. S3 needs
         both keys once either is named, or once any spelling the URI does not take
         is (``aws_access_key_id``, ``aws_secret_access_key``, ``aws_session_token``,
-        ``session_token``). It never reads a session token from the URI: one given
-        beside both keys is ignored. The ``named_options`` paragraph below covers a
-        query that names no key. GCS needs ``credentials_path`` or
+        ``session_token``). It never reads a session token from the URI: with
+        ``named_options`` given, one beside both keys is refused like any other
+        option the URI does not take, and without it one is ignored. The
+        ``named_options`` paragraph below covers which other options an S3 query
+        may name, with or without keys. GCS needs ``credentials_path`` or
         ``credentials_base64``, and Azure needs a ``connection_string``, or
         ``account_name`` with ``account_key``, ``sas_token`` or the whole
         service-principal triplet. A value given in a form this cannot use fails here
@@ -143,10 +145,11 @@ class BlobStorageDestination(abc.ABC):
         ``named`` marks a query that named an option ``parse_qs`` dropped for its blank
         value (``access_key_id=``). It is checked the same way, so a blank required
         option is reported missing rather than replaced by the environment's
-        credentials. A blank optional one counts as unset, as ``region=`` beside both
-        S3 keys or ``account_host=`` does, and a blank alternative beside a given one
-        (``credentials_path=`` with ``credentials_base64``) is ignored. On an S3
-        query without keys a blank ``endpoint_url`` or ``region`` is refused instead.
+        credentials. A blank optional one counts as unset, as ``account_host=`` does,
+        and a blank alternative beside a given one (``credentials_path=`` with
+        ``credentials_base64``) is ignored. On an S3 query with ``named_options``
+        given, a blank ``endpoint_url`` or ``region`` is refused instead, with or
+        without keys.
 
         ``named_options`` is every option the raw query names, blank ones included.
         ``layout`` is dropped from it here, since it shapes the written paths rather
@@ -154,8 +157,11 @@ class BlobStorageDestination(abc.ABC):
         (``s3://?endpoint_url=...``, ``s3://?region=...``) from one that names a
         blank key: the first builds credentials that carry the endpoint and region
         and leave the keys to the default chain, the second is refused, and so is a
-        query without keys that names any other option. Without it (``None``) a
-        non-empty S3 query needs both keys, as it always has.
+        query, with or without keys, that names any other option (beside both keys,
+        ``filesystem_incremental``, ``column_types`` and ``reader_hints`` are let
+        through, and the destination does not use them). Without it (``None``) a
+        non-empty S3 query needs both keys, as it always has, and no other option is
+        refused by name, though an ``endpoint_url`` is still checked as above.
         """
         if not params and not named:
             return {}
@@ -350,9 +356,10 @@ def blob_destination_options(
     type credentials for returns no options. ``parse_qs`` has already dropped blank
     values from ``params``, so without ``named`` and ``named_options`` a query whose
     options are all blank (``access_key_id=``) reads here as an empty query and
-    returns no options, and a non-empty S3 query needs both keys. A caller holding
-    the raw query passes both, computed as ``dlt_dest`` does, to get the same
-    behaviour as ``dlt_dest``.
+    returns no options, and a non-empty S3 query needs both keys and has no other
+    option refused by name (an ``endpoint_url`` is still checked to be a URL). A
+    caller holding the raw query passes both, computed as ``dlt_dest`` does, to
+    get the same behaviour as ``dlt_dest``.
     """
     builder_class = _CREDENTIAL_BUILDERS.get(protocol)
     if builder_class is None:

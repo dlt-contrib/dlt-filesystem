@@ -417,12 +417,13 @@ def test_s3_keyed_uri_leaves_unset_fields_to_dlt_config(
     assert {
         (
             kwargs.get("key"),
+            kwargs.get("secret"),
             kwargs.get("token"),
             kwargs.get("endpoint_url"),
             kwargs.get("client_kwargs", {}).get("region_name"),
         )
         for kwargs in captured
-    } == {("K", "CFGTOKEN", "http://localhost:9000", "ap-southeast-2")}
+    } == {("K", "S", "CFGTOKEN", "http://localhost:9000", "ap-southeast-2")}
 
 
 @pytest.mark.parametrize(
@@ -455,6 +456,92 @@ def test_dlt_dest_refuses_an_unknown_option_without_keys(query, unknown):
     """layout is the destination's own option, so it is never the one named."""
     with pytest.raises(UnknownConnectorOption, match=rf"option\(s\) {unknown}\. "):
         S3Destination().dlt_dest(f"s3://?{query}", dest_table="bucket/table")
+
+
+@pytest.mark.parametrize(
+    ("query", "unknown"),
+    [
+        ("endpont_url=http://x:1", "endpont_url"),
+        ("session_token=TOKEN", "session_token"),
+        ("aws_session_token=TOKEN", "aws_session_token"),
+        ("aws_access_key_id=KEY2", "aws_access_key_id"),
+        ("foo=bar", "foo"),
+        ("regoin=eu-west-1&layout=x", "regoin"),
+        ("account_name=x&endpoint=http://x:1", "account_name, endpoint"),
+    ],
+)
+def test_dlt_dest_refuses_an_unknown_option_beside_both_keys(query, unknown):
+    """With keys the URI reads only them, the endpoint and the region, so anything
+    else would be dropped and the load sent to AWS with keys meant elsewhere."""
+    with pytest.raises(
+        UnknownConnectorOption,
+        match=rf"^S3 does not recognise the URI option\(s\) {unknown}\. "
+        "With keys it reads only access_key_id, secret_access_key, endpoint_url "
+        r"and region, and takes no session token\.$",
+    ):
+        S3Destination().dlt_dest(f"s3://?{S3_AUTH}&{query}", dest_table="bucket/table")
+
+
+@pytest.mark.parametrize(
+    ("query", "missing"),
+    [("endpoint_url=", "endpoint_url"), ("region=&layout=x", "region")],
+)
+def test_dlt_dest_refuses_a_blank_endpoint_or_region_beside_both_keys(query, missing):
+    """A blank endpoint would otherwise send the keys to AWS itself."""
+    with pytest.raises(MissingConnectorOption, match=f"^{missing} is required"):
+        S3Destination().dlt_dest(f"s3://?{S3_AUTH}&{query}", dest_table="bucket/table")
+
+
+def test_s3_write_through_with_keys_carries_endpoint_region_and_layout(
+    capturing_backend, tmp_path
+):
+    layout = "{table_name}/{load_id}.{file_id}.{ext}"
+    written, captured = write_through(
+        capturing_backend,
+        tmp_path,
+        S3Destination(),
+        "s3",
+        f"{S3_AUTH}&endpoint_url=http://localhost:9000&region=eu-west-1"
+        f"&layout={quote(layout)}",
+        "bucket/out/people",
+    )
+    assert user_columns(read_parquet(written)) == ROWS
+    assert {
+        (
+            kwargs.get("key"),
+            kwargs.get("secret"),
+            kwargs.get("endpoint_url"),
+            kwargs.get("client_kwargs", {}).get("region_name"),
+        )
+        for kwargs in captured
+    } == {("KEY", "SECRET", "http://localhost:9000", "eu-west-1")}
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "filesystem_incremental=true",
+        "column_types=" + quote('{"id": "bigint"}'),
+        "reader_hints=" + quote('{"header": 0}'),
+    ],
+)
+def test_dlt_dest_with_keys_still_ignores_this_packages_run_options(query):
+    """These names are this package's own, documented as arriving on the query too,
+    so beside keys they are not refused as options S3 does not recognise."""
+    dest = S3Destination().dlt_dest(f"s3://?{S3_AUTH}&{query}", dest_table="bucket/t")
+    credentials = dest.config_params["credentials"]
+    assert (credentials.aws_access_key_id, credentials.endpoint_url) == ("KEY", None)
+    assert "kwargs" not in dest.config_params
+
+
+def test_blob_destination_options_with_keys_ignores_other_options_without_names():
+    """A caller holding only parsed params keeps the old rule: keys, nothing else."""
+    options = blob_destination_options("s3", parse_qs(f"{S3_AUTH}&session_token=T"))
+    credentials = options["credentials"]
+    assert (credentials.aws_access_key_id, credentials.aws_session_token) == (
+        "KEY",
+        None,
+    )
 
 
 def test_blob_destination_options_leaves_layout_out_of_the_option_check():

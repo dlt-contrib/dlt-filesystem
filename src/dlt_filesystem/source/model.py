@@ -12,6 +12,7 @@ from dlt.common.storages import FilesystemConfiguration
 from fsspec import AbstractFileSystem
 
 from dlt_filesystem.error import InvalidBlobTableError
+from dlt_filesystem.util.auth import PACKAGE_OPTION_KEYS
 from dlt_filesystem.util.fsspec import infer_storage_options
 from dlt_filesystem.util.web import shrink_qs_dict
 
@@ -31,19 +32,6 @@ class FilesystemConfigurationResource(FilesystemConfiguration):
             or Optional[CredentialsConfiguration],
             AbstractFileSystem,
         ]
-
-
-#: This package's own run-option vocabulary: the names a `dlt_source`
-#: implementation here declares by name in its own signature, and the only names
-#: `consumed_run_options()` (`source/base.py`) reports back to omniload. Every
-#: other name in omniload's own run vocabulary is omniload's business, not this
-#: package's, and is filtered out before a `dlt_source` call is ever made
-#: (`omniload/api.py`), so it never reaches this module at all. This set exists
-#: for `strip_run_options` below, which has to apply the same ownership rule to
-#: the query-string carrier.
-PACKAGE_OPTION_KEYS: frozenset = frozenset(
-    {"filesystem_incremental", "column_types", "reader_hints"}
-)
 
 
 def strip_run_options(options: Dict[str, Any]) -> Dict[str, Any]:
