@@ -982,6 +982,17 @@ def test_gcs_identity_supplied_only_by_config_is_refused(
         resolve_gcs(f"gs://bucket?{gcs_query(credential)}", tmp_path)
 
 
+def test_gcs_oauth_uri_credential_is_completed_from_config(adc, tmp_path, monkeypatch):
+    adc(False)
+    monkeypatch.setenv("DESTINATION__BLOBFS__CREDENTIALS__CLIENT_ID", "config-client")
+    credential = {k: v for k, v in OAUTH_USER.items() if k != "client_id"}
+    credentials = resolve_gcs(f"gs://bucket?{gcs_query(credential)}", tmp_path)
+    assert isinstance(credentials, GcpOAuthCredentials)
+    assert credentials.client_id == "config-client"
+    token = credentials.to_gcs_credentials()["token"]
+    assert token["refresh_token"] == OAUTH_USER["refresh_token"]
+
+
 def test_gcs_complete_uri_credential_wins_over_config(adc, tmp_path, monkeypatch):
     monkeypatch.setenv(
         "DESTINATION__BLOBFS__CREDENTIALS__CLIENT_EMAIL", "other@proj.iam.example"
