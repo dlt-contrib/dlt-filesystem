@@ -10,23 +10,33 @@ import base64
 import inspect
 import io
 import json
+import os
 from functools import partial
 from pathlib import Path
 from urllib.parse import parse_qs, quote
 
 import dlt
 import pytest
+from dlt.common.configuration.exceptions import ConfigFieldMissingException
 from dlt.common.configuration.specs import (
     AwsCredentials,
     AzureCredentials,
     AzureServicePrincipalCredentials,
+    GcpOAuthCredentials,
+    GcpServiceAccountCredentials,
 )
+from dlt.common.configuration.specs.gcp_credentials import GcpDefaultCredentials
+from dlt.common.destination.reference import Destination
 from dlt.destinations.impl.filesystem.filesystem import FilesystemClient
 from fsspec.implementations.memory import MemoryFileSystem
 from fsspec.registry import _registry
 from pyarrow import parquet
 
-from dlt_filesystem.error import MissingConnectorOption, UnknownConnectorOption
+from dlt_filesystem.error import (
+    MissingConnectorOption,
+    UnknownConnectorOption,
+    UnusedConnectorCredential,
+)
 from dlt_filesystem.target.remote import (
     AzureDestination,
     BlobFS,
@@ -617,6 +627,474 @@ def test_gcs_write_through(capturing_backend, tmp_path):
     for kwargs in captured:
         token = kwargs["token"]
         assert {name: token.get(name) for name in SERVICE_ACCOUNT} == SERVICE_ACCOUNT
+
+
+# --- GCS: a URI credential is used or refused --------------------------------------
+#
+# dlt replaces a GCS credential it cannot complete from config with Google's
+# Application Default Credentials (ADC). These tests fake ADC by patching the one
+# lookup dlt makes, so they never reach a real credential on the machine.
+
+OAUTH_USER = {
+    "type": "authorized_user",
+    "client_id": "client.apps.googleusercontent.com",
+    "client_secret": "client-secret",
+    "refresh_token": "refresh-token",
+    "project_id": "proj",
+}
+PARTIAL_SERVICE_ACCOUNT = {
+    key: value for key, value in SERVICE_ACCOUNT.items() if key != "private_key"
+}
+UNTYPED_SERVICE_ACCOUNT = {k: v for k, v in SERVICE_ACCOUNT.items() if k != "type"}
+CONFIG_PRIVATE_KEY = "-----BEGIN PRIVATE KEY-----\nconfig\n-----END PRIVATE KEY-----\n"
+
+
+def gcs_query(credential) -> str:
+    encoded = base64.b64encode(json.dumps(credential).encode()).decode()
+    return "credentials_base64=" + quote(encoded, safe="")
+
+
+class _DefaultGoogleCredentials:
+    quota_project_id = "adc-project"
+
+
+@pytest.fixture
+def adc(monkeypatch):
+    """Make ADC visible (the default) or hidden, and keep dlt config out of it."""
+    for name in list(os.environ):
+        if name.startswith(("DESTINATION__", "GOOGLE_")):
+            monkeypatch.delenv(name)
+
+    def set_visible(visible: bool) -> None:
+        found = (
+            (_DefaultGoogleCredentials(), "adc-project") if visible else (None, None)
+        )
+        monkeypatch.setattr(
+            GcpDefaultCredentials,
+            "_get_default_credentials",
+            staticmethod(lambda retry_timeout_s=600.0: found),
+        )
+
+    set_visible(True)
+    return set_visible
+
+
+def resolve_gcs(uri: str, tmp_path: Path):
+    """Resolve a ``dlt_dest`` destination's credentials the way a load does."""
+    dest = GCSDestination().dlt_dest(uri, dest_table="bucket/table")
+    initial = dest.spec()
+    initial.dataset_name = "dataset"
+    initial.local_dir = str(tmp_path)
+    return dest.configuration(initial).credentials
+
+
+@pytest.mark.parametrize(
+    ("credential", "missing"),
+    [
+        (PARTIAL_SERVICE_ACCOUNT, "private_key"),
+        ({}, "client_email, private_key"),
+        (None, "client_email, private_key"),
+        # an explicit null is not completed from config, so it is refused as
+        # missing; before this check it loaded with ADC
+        ({**SERVICE_ACCOUNT, "private_key": None}, "private_key"),
+    ],
+    ids=["partial", "empty-object", "null", "null-private-key"],
+)
+def test_gcs_incomplete_uri_credential_is_refused_when_adc_is_visible(
+    adc, tmp_path, credential, missing
+):
+    with pytest.raises(UnusedConnectorCredential, match=f"still lacks {missing} "):
+        resolve_gcs(f"gs://bucket?{gcs_query(credential)}", tmp_path)
+
+
+def test_gcs_refusal_is_a_missing_connector_option(adc, tmp_path):
+    with pytest.raises(MissingConnectorOption, match="destination.BlobFS.credentials"):
+        resolve_gcs(f"gs://bucket?{gcs_query(PARTIAL_SERVICE_ACCOUNT)}", tmp_path)
+
+
+def test_gcs_incomplete_uri_credential_still_fails_without_adc(adc, tmp_path):
+    adc(False)
+    with pytest.raises(ConfigFieldMissingException, match="credentials"):
+        resolve_gcs(f"gs://bucket?{gcs_query(PARTIAL_SERVICE_ACCOUNT)}", tmp_path)
+
+
+def test_gcs_uri_credential_completed_from_config_is_used(adc, tmp_path, monkeypatch):
+    monkeypatch.setenv(
+        "DESTINATION__BLOBFS__CREDENTIALS__PRIVATE_KEY", CONFIG_PRIVATE_KEY
+    )
+    credentials = resolve_gcs(
+        f"gs://bucket?{gcs_query(PARTIAL_SERVICE_ACCOUNT)}", tmp_path
+    )
+    assert isinstance(credentials, GcpServiceAccountCredentials)
+    assert not credentials.has_default_credentials()
+    token = credentials.to_gcs_credentials()["token"]
+    assert token["client_email"] == SERVICE_ACCOUNT["client_email"]
+    assert token["private_key"] == CONFIG_PRIVATE_KEY
+
+
+@pytest.mark.parametrize("visible", [True, False], ids=["adc", "no-adc"])
+@pytest.mark.parametrize("source", ["base64", "path"])
+def test_gcs_complete_uri_credential_is_used(adc, tmp_path, visible, source):
+    adc(visible)
+    if source == "path":
+        path = tmp_path / "service-account.json"
+        path.write_text(json.dumps(SERVICE_ACCOUNT))
+        query = "credentials_path=" + quote(str(path), safe="")
+    else:
+        query = gcs_query(SERVICE_ACCOUNT)
+    credentials = resolve_gcs(f"gs://bucket?{query}", tmp_path)
+    assert not credentials.has_default_credentials()
+    gcs = credentials.to_gcs_credentials()
+    assert gcs["project"] == "proj"
+    assert {name: gcs["token"].get(name) for name in SERVICE_ACCOUNT} == SERVICE_ACCOUNT
+
+
+def test_gcs_blank_private_key_is_passed_on_as_before(adc, tmp_path):
+    """dlt counts a blank value as set, so this never reaches ADC and is not refused."""
+    credential = {**SERVICE_ACCOUNT, "private_key": ""}
+    credentials = resolve_gcs(f"gs://bucket?{gcs_query(credential)}", tmp_path)
+    assert not credentials.has_default_credentials()
+    assert credentials.to_gcs_credentials()["token"]["private_key"] == ""
+
+
+def test_gcs_oauth_uri_credential_is_used_without_adc(adc, tmp_path):
+    adc(False)
+    credentials = resolve_gcs(f"gs://bucket?{gcs_query(OAUTH_USER)}", tmp_path)
+    assert isinstance(credentials, GcpOAuthCredentials)
+    assert not credentials.has_default_credentials()
+    token = credentials.to_gcs_credentials()["token"]
+    assert token["refresh_token"] == OAUTH_USER["refresh_token"]
+
+
+def test_gcs_oauth_uri_credential_is_refused_when_adc_is_visible(adc, tmp_path):
+    with pytest.raises(UnusedConnectorCredential) as raised:
+        resolve_gcs(f"gs://bucket?{gcs_query(OAUTH_USER)}", tmp_path)
+    message = str(raised.value)
+    assert "authorized_user (OAuth) credential as a service account" in message
+    assert "lacks" not in message
+
+
+@pytest.mark.parametrize("visible", [True, False], ids=["adc", "no-adc"])
+@pytest.mark.parametrize(
+    "credential",
+    [OAUTH_USER, {k: v for k, v in OAUTH_USER.items() if k != "type"}],
+    ids=["typed", "untyped"],
+)
+def test_gcs_oauth_uri_credential_is_refused_when_config_holds_a_service_account(
+    adc, tmp_path, monkeypatch, visible, credential
+):
+    """dlt tries a service account first, so config fields would replace the OAuth JSON."""
+    adc(visible)
+    monkeypatch.setenv(
+        "DESTINATION__BLOBFS__CREDENTIALS__CLIENT_EMAIL",
+        SERVICE_ACCOUNT["client_email"],
+    )
+    monkeypatch.setenv(
+        "DESTINATION__BLOBFS__CREDENTIALS__PRIVATE_KEY", CONFIG_PRIVATE_KEY
+    )
+    with pytest.raises(UnusedConnectorCredential, match="service-account fields"):
+        resolve_gcs(f"gs://bucket?{gcs_query(credential)}", tmp_path)
+
+
+def set_config_oauth(monkeypatch) -> None:
+    for field, value in [
+        ("CLIENT_ID", "config.apps.googleusercontent.com"),
+        ("CLIENT_SECRET", "config-secret"),
+        ("REFRESH_TOKEN", "config-refresh-token"),
+        ("PROJECT_ID", "config-project"),
+    ]:
+        monkeypatch.setenv(f"DESTINATION__BLOBFS__CREDENTIALS__{field}", value)
+
+
+@pytest.mark.parametrize(
+    "credential",
+    [
+        PARTIAL_SERVICE_ACCOUNT,
+        {k: v for k, v in PARTIAL_SERVICE_ACCOUNT.items() if k != "type"},
+        {"project_id": "proj", "private_key_id": "key"},
+        {"private_key": None},
+        None,
+    ],
+    ids=["typed", "untyped", "key-id-only", "null-private-key", "null"],
+)
+def test_gcs_incomplete_uri_credential_is_refused_when_config_holds_oauth(
+    adc, tmp_path, monkeypatch, credential
+):
+    """dlt falls through to OAuth, so config fields would replace the service account."""
+    adc(False)
+    set_config_oauth(monkeypatch)
+    with pytest.raises(UnusedConnectorCredential) as raised:
+        resolve_gcs(f"gs://bucket?{gcs_query(credential)}", tmp_path)
+    message = str(raised.value)
+    assert "resolved OAuth fields from its configuration" in message
+    assert "authorized_user" not in message
+
+
+def test_gcs_oauth_uri_credential_wins_over_config_oauth(adc, tmp_path, monkeypatch):
+    adc(False)
+    set_config_oauth(monkeypatch)
+    untyped = {k: v for k, v in OAUTH_USER.items() if k != "type"}
+    for credential in (OAUTH_USER, untyped):
+        credentials = resolve_gcs(f"gs://bucket?{gcs_query(credential)}", tmp_path)
+        assert isinstance(credentials, GcpOAuthCredentials)
+        token = credentials.to_gcs_credentials()["token"]
+        assert token["refresh_token"] == OAUTH_USER["refresh_token"]
+
+
+def test_gcs_untyped_oauth_uri_credential_is_used_or_refused_as_oauth(adc, tmp_path):
+    untyped = (
+        f"gs://bucket?{gcs_query({k: v for k, v in OAUTH_USER.items() if k != 'type'})}"
+    )
+    with pytest.raises(UnusedConnectorCredential, match="authorized_user"):
+        resolve_gcs(untyped, tmp_path)
+    adc(False)
+    credentials = resolve_gcs(untyped, tmp_path)
+    assert isinstance(credentials, GcpOAuthCredentials)
+    token = credentials.to_gcs_credentials()["token"]
+    assert token["refresh_token"] == OAUTH_USER["refresh_token"]
+
+
+@pytest.mark.parametrize(
+    ("credential", "config_private_key"),
+    [
+        ({**UNTYPED_SERVICE_ACCOUNT, "refresh_token": "refresh-token"}, False),
+        ({**UNTYPED_SERVICE_ACCOUNT, "refresh_token": None}, False),
+        (
+            {
+                k: v
+                for k, v in {**UNTYPED_SERVICE_ACCOUNT, "refresh_token": "t"}.items()
+                if k != "private_key"
+            },
+            True,
+        ),
+    ],
+    ids=["complete", "null-refresh-token", "config-completed"],
+)
+def test_gcs_untyped_service_account_with_a_refresh_token_is_used(
+    adc, tmp_path, monkeypatch, credential, config_private_key
+):
+    """Service-account fields beside a refresh token resolve as the service account."""
+    adc(False)
+    if config_private_key:
+        monkeypatch.setenv(
+            "DESTINATION__BLOBFS__CREDENTIALS__PRIVATE_KEY", CONFIG_PRIVATE_KEY
+        )
+    credentials = resolve_gcs(f"gs://bucket?{gcs_query(credential)}", tmp_path)
+    assert not isinstance(credentials, GcpOAuthCredentials)
+    assert not credentials.has_default_credentials()
+    token = credentials.to_gcs_credentials()["token"]
+    assert token["client_email"] == SERVICE_ACCOUNT["client_email"]
+
+
+def test_gcs_oauth_fields_under_another_type_are_used(adc, tmp_path):
+    adc(False)
+    credential = {**OAUTH_USER, "type": "external_account"}
+    credentials = resolve_gcs(f"gs://bucket?{gcs_query(credential)}", tmp_path)
+    assert isinstance(credentials, GcpOAuthCredentials)
+    token = credentials.to_gcs_credentials()["token"]
+    assert token["refresh_token"] == OAUTH_USER["refresh_token"]
+
+
+@pytest.mark.parametrize(
+    "config", ["oauth", "service-account", "none", "adc"], ids=lambda c: c
+)
+def test_gcs_access_token_only_uri_credential_is_refused(
+    adc, tmp_path, monkeypatch, config
+):
+    """gcsfs drops an access token, so whatever else dlt resolves would name the user."""
+    adc(config == "adc")
+    if config == "oauth":
+        set_config_oauth(monkeypatch)
+    if config == "service-account":
+        monkeypatch.setenv(
+            "DESTINATION__BLOBFS__CREDENTIALS__CLIENT_EMAIL",
+            SERVICE_ACCOUNT["client_email"],
+        )
+        monkeypatch.setenv(
+            "DESTINATION__BLOBFS__CREDENTIALS__PRIVATE_KEY", CONFIG_PRIVATE_KEY
+        )
+    credential = {"token": "access-token", "project_id": "proj"}
+    with pytest.raises(UnusedConnectorCredential, match="access token and no refresh"):
+        resolve_gcs(f"gs://bucket?{gcs_query(credential)}", tmp_path)
+
+
+def test_gcs_uri_refresh_token_replaced_by_a_config_access_token_is_refused(
+    adc, tmp_path, monkeypatch
+):
+    """dlt can prefer a configured access token over the URI's refresh token."""
+    adc(False)
+    monkeypatch.setenv("DESTINATION__BLOBFS__CREDENTIALS__TOKEN", "config-access-token")
+    monkeypatch.setenv(
+        "DESTINATION__BLOBFS__CREDENTIALS__CLIENT_SECRET", "config-secret"
+    )
+    credential = {
+        "project_id": "proj",
+        "private_key_id": "key",
+        "refresh_token": "refresh-token",
+    }
+    with pytest.raises(
+        UnusedConnectorCredential, match="resolved OAuth fields from its configuration"
+    ):
+        resolve_gcs(f"gs://bucket?{gcs_query(credential)}", tmp_path)
+
+
+def set_config_service_account(monkeypatch) -> None:
+    monkeypatch.setenv(
+        "DESTINATION__BLOBFS__CREDENTIALS__CLIENT_EMAIL", "config@proj.iam.example"
+    )
+    monkeypatch.setenv("DESTINATION__BLOBFS__CREDENTIALS__PROJECT_ID", "config-project")
+    monkeypatch.setenv(
+        "DESTINATION__BLOBFS__CREDENTIALS__PRIVATE_KEY", CONFIG_PRIVATE_KEY
+    )
+
+
+@pytest.mark.parametrize(
+    ("credential", "config"),
+    [
+        ({"type": "authorized_user", "token": "t", "project_id": "p"}, "oauth"),
+        ({"type": "service_account", "token": "t", "project_id": "p"}, "sa"),
+        ({"token": "t", "private_key_id": "k", "project_id": "p"}, "sa"),
+        ({"refresh_token": "r", "private_key_id": "k", "project_id": "p"}, "sa"),
+        ({k: v for k, v in OAUTH_USER.items() if k != "refresh_token"}, "oauth"),
+        ({}, "sa"),
+        (None, "sa"),
+    ],
+    ids=[
+        "typed-oauth-access-token",
+        "typed-sa-access-token",
+        "access-token-key-id",
+        "refresh-token-key-id",
+        "oauth-without-refresh-token",
+        "empty-object",
+        "null",
+    ],
+)
+def test_gcs_identity_supplied_only_by_config_is_refused(
+    adc, tmp_path, monkeypatch, credential, config
+):
+    """Config may complete a URI credential, never supply its whole identity."""
+    adc(False)
+    if config == "oauth":
+        set_config_oauth(monkeypatch)
+    else:
+        set_config_service_account(monkeypatch)
+    with pytest.raises(UnusedConnectorCredential):
+        resolve_gcs(f"gs://bucket?{gcs_query(credential)}", tmp_path)
+
+
+def test_gcs_oauth_uri_credential_is_completed_from_config(adc, tmp_path, monkeypatch):
+    adc(False)
+    monkeypatch.setenv("DESTINATION__BLOBFS__CREDENTIALS__CLIENT_ID", "config-client")
+    credential = {k: v for k, v in OAUTH_USER.items() if k != "client_id"}
+    credentials = resolve_gcs(f"gs://bucket?{gcs_query(credential)}", tmp_path)
+    assert isinstance(credentials, GcpOAuthCredentials)
+    assert credentials.client_id == "config-client"
+    token = credentials.to_gcs_credentials()["token"]
+    assert token["refresh_token"] == OAUTH_USER["refresh_token"]
+
+
+def test_gcs_complete_uri_credential_wins_over_config(adc, tmp_path, monkeypatch):
+    monkeypatch.setenv(
+        "DESTINATION__BLOBFS__CREDENTIALS__CLIENT_EMAIL", "other@proj.iam.example"
+    )
+    credentials = resolve_gcs(f"gs://bucket?{gcs_query(SERVICE_ACCOUNT)}", tmp_path)
+    assert not credentials.has_default_credentials()
+    token = credentials.to_gcs_credentials()["token"]
+    assert token["client_email"] == SERVICE_ACCOUNT["client_email"]
+
+
+@pytest.mark.parametrize("uri", ["gs://bucket", "gs://bucket?layout=x"])
+def test_gcs_without_a_uri_credential_keeps_the_default_chain(adc, tmp_path, uri):
+    credentials = resolve_gcs(uri, tmp_path)
+    assert credentials.has_default_credentials()
+    assert credentials.to_gcs_credentials()["token"] is None
+
+
+def test_gcs_credential_from_config_only_keeps_the_default_chain(
+    adc, tmp_path, monkeypatch
+):
+    """Only a credential the URI names is checked; config alone keeps dlt's fallback."""
+    monkeypatch.setenv(
+        "DESTINATION__BLOBFS__CREDENTIALS__CLIENT_EMAIL",
+        SERVICE_ACCOUNT["client_email"],
+    )
+    credentials = resolve_gcs("gs://bucket", tmp_path)
+    assert credentials.has_default_credentials()
+
+
+def test_gcs_uri_credential_mark_reaches_the_pipeline(adc, tmp_path):
+    dest = GCSDestination().dlt_dest(
+        f"gs://?{gcs_query(OAUTH_USER)}", dest_table="bucket/people"
+    )
+    assert dest._gcs_uri_credential_type == "authorized_user"
+    assert Destination.from_reference(dest) is dest
+    assert pipeline(dest, tmp_path / "pipelines").destination is dest
+
+
+@pytest.mark.parametrize(
+    ("query", "mark"),
+    [
+        (GCS_AUTH, "service_account"),
+        (gcs_query(None), ""),
+        (gcs_query({"type": 1}), ""),
+        ("layout=x", None),
+        ("", None),
+    ],
+)
+def test_gcs_uri_credential_mark_follows_the_query(query, mark):
+    dest = GCSDestination().dlt_dest(f"gs://?{query}", dest_table="bucket/people")
+    assert dest._gcs_uri_credential_type == mark
+
+
+def test_gcs_refusal_stops_a_load_before_the_backend_is_built(
+    adc, capturing_backend, tmp_path
+):
+    backend, captured = capturing_backend("gs")
+    dest = GCSDestination().dlt_dest(
+        f"gs://?{gcs_query(PARTIAL_SERVICE_ACCOUNT)}", dest_table="bucket/people"
+    )
+    with pytest.raises(Exception) as raised:
+        load(dest, tmp_path, "people")
+    cause = raised.value
+    while not isinstance(cause, UnusedConnectorCredential) and cause.__context__:
+        cause = cause.__context__
+    assert isinstance(cause, UnusedConnectorCredential)
+    assert captured == []
+    assert backend.store == {}
+
+
+def test_gcs_refusal_stops_dataset_access_before_the_backend_is_built(
+    adc, capturing_backend, tmp_path
+):
+    _, captured = capturing_backend("gs")
+    dest = GCSDestination().dlt_dest(
+        f"gs://?{gcs_query(PARTIAL_SERVICE_ACCOUNT)}", dest_table="bucket/people"
+    )
+    dataset = dlt.dataset(dest, "dataset")
+    with pytest.raises(UnusedConnectorCredential):
+        dataset.row_counts().fetchall()
+    assert captured == []
+
+
+def test_gcs_destination_rebuilt_from_pipeline_state_carries_no_uri_credential(
+    adc, capturing_backend, tmp_path
+):
+    """dlt rebuilds an attached pipeline's destination from its type and name only.
+
+    The rebuilt ``BlobFS`` has neither the mark nor the URI's credential, so its
+    credentials come from config or the default chain, as for a bare bucket URL.
+    """
+    capturing_backend("gs")
+    dest = GCSDestination().dlt_dest(f"gs://?{GCS_AUTH}", dest_table="bucket/people")
+    load(dest, tmp_path, "people")
+    attached = dlt.attach(
+        "remote_destination", pipelines_dir=str(tmp_path / "pipelines")
+    )
+    rebuilt = attached.destination
+    assert isinstance(rebuilt, BlobFS)
+    assert rebuilt is not dest
+    assert rebuilt._gcs_uri_credential_type is None
+    assert "credentials" not in rebuilt.config_params
 
 
 # --- Azure -------------------------------------------------------------------------

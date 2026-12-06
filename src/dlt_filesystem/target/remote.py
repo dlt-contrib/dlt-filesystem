@@ -9,10 +9,12 @@ from dlt.common.configuration.specs import (
     AwsCredentials,
     AzureCredentials,
     AzureServicePrincipalCredentials,
+    CredentialsWithDefault,
+    GcpOAuthCredentials,
 )
 from dlt.common.storages.configuration import FileSystemCredentials
 
-from dlt_filesystem.error import MissingConnectorOption
+from dlt_filesystem.error import MissingConnectorOption, UnusedConnectorCredential
 from dlt_filesystem.util.auth import (
     parse_azure_blob_auth,
     query_option_names,
@@ -135,10 +137,22 @@ class BlobStorageDestination(abc.ABC):
         builds are left for dlt to resolve, so such a field (an S3 session token or
         region, an Azure account host, a field the decoded GCS JSON lacks) is still
         filled from the same config section, and a value the URI sets wins over a
-        configured one. Decoded GCS JSON that the config does not complete falls back to
-        Google's Application Default Credentials, and only without those does dlt
-        raise its own missing-configuration error, when the load resolves the
-        destination. An Azure ``connection_string`` is the exception: it is forwarded
+        configured one. The identity of decoded GCS JSON is the exception: when the
+        load resolves the destination, the ``BlobFS`` that ``dlt_dest`` returns
+        raises ``UnusedConnectorCredential`` if dlt would load with Google's
+        Application Default Credentials, or with a service account whose
+        ``client_email``, or an OAuth user whose ``refresh_token``, the JSON does not
+        set. dlt resolves whichever member of its credentials union the config can
+        complete, whatever type the JSON has, so config fields could otherwise
+        supply the whole identity. JSON whose only credential is an access
+        ``token`` is refused too, since the GCS filesystem drops it. Where nothing
+        completes the JSON, dlt raises its own missing-configuration error. That
+        check belongs to the
+        ``BlobFS`` instance ``dlt_dest`` built: these options splatted into another
+        destination, a credential set only in the config, and a ``BlobFS`` dlt
+        rebuilds from saved pipeline state keep dlt's fallback, and the rebuilt one
+        carries no URI credential to protect.
+        An Azure ``connection_string`` is the exception: it is forwarded
         to the filesystem as given, and the credentials dlt receives for it are
         already marked resolved, so dlt fills in nothing.
 
@@ -263,6 +277,109 @@ class GCSDestination(BlobStorageDestination):
 
         return credentials
 
+    def dlt_dest(self, uri: str, **kwargs):
+        """Build the ``BlobFS`` destination, marked to refuse default credentials.
+
+        A query naming any option other than ``layout`` reaches ``credentials``,
+        which refuses it unless it names ``credentials_path`` or
+        ``credentials_base64``, so a destination built from one carries a URI
+        credential. The mark is read from the query because ``config_params`` cannot
+        show it: dlt drops a credential that decodes to ``null``.
+        """
+        dest = super().dlt_dest(uri, **kwargs)
+        if any(key != "layout" for key in query_option_names(urlparse(uri).query)):
+            decoded = dest.config_params.get("credentials")
+            credential_type = decoded.get("type") if isinstance(decoded, dict) else None
+            dest._gcs_uri_credential_type = (
+                credential_type if isinstance(credential_type, str) else ""
+            )
+        return dest
+
+
+def _gcs_has_default_credentials(credentials) -> bool:
+    return (
+        isinstance(credentials, CredentialsWithDefault)
+        and credentials.has_default_credentials()
+    )
+
+
+def _gcs_uri_credential_set_aside(decoded, credentials) -> bool:
+    """Tell whether dlt resolved an identity other than the URI's GCS credential.
+
+    A service account is its ``client_email`` and an OAuth user its
+    ``refresh_token``, the field gcsfs builds OAuth credentials from. dlt may fill
+    other fields from its config, but the identity has to be one the decoded JSON
+    sets: dlt tries the members of its GCS credentials union in order, whatever type
+    the JSON has, so config fields can supply a whole identity of either member.
+    """
+    if _gcs_has_default_credentials(credentials):
+        return True
+    fields = decoded if isinstance(decoded, dict) else {}
+    identity = (
+        "refresh_token"
+        if isinstance(credentials, GcpOAuthCredentials)
+        else "client_email"
+    )
+    named = fields.get(identity)
+    return named is None or getattr(credentials, identity, None) != named
+
+
+def _gcs_refusal_detail(decoded, credentials) -> str:
+    """Say why the URI's GCS credential would go unused, and what to do about it."""
+    fields = decoded if isinstance(decoded, dict) else {}
+    no_credential = (
+        "or drop credentials_path and credentials_base64 to load with those "
+        "credentials on purpose."
+    )
+    has_default = _gcs_has_default_credentials(credentials)
+    if (
+        fields.get("token") is not None
+        and fields.get("refresh_token") is None
+        and fields.get("client_email") is None
+    ):
+        return (
+            "The decoded credential holds an OAuth access token and no refresh token. "
+            "The GCS filesystem builds OAuth credentials from a refresh token and "
+            "drops an access token, so the load would run as whatever else dlt "
+            "resolves. Add refresh_token, client_id and client_secret, use a "
+            f"service-account credential, {no_credential}"
+        )
+    if isinstance(credentials, GcpOAuthCredentials) and not has_default:
+        return (
+            "dlt resolved OAuth fields from its configuration in place of the "
+            "credential the URI names, so it would load as that OAuth user. Put the "
+            "identity in the decoded credential (client_email for a service account, "
+            "refresh_token for OAuth) and remove the OAuth fields from "
+            f"[destination.BlobFS.credentials], {no_credential}"
+        )
+    if fields.get("type") == "authorized_user" or (
+        fields.get("refresh_token") is not None and fields.get("client_email") is None
+    ):
+        return (
+            "dlt resolves an authorized_user (OAuth) credential as a service account "
+            "when Google's Application Default Credentials or service-account fields "
+            "in its configuration are available, and would load with those instead. "
+            f"Use a service-account credential, {no_credential}"
+        )
+    if not has_default:
+        return (
+            "The decoded credential sets no client_email, so dlt would load as the "
+            "service account its configuration names. Put client_email in the "
+            f"decoded credential, {no_credential}"
+        )
+    missing = [
+        field
+        for field in ("client_email", "private_key")
+        if getattr(credentials, field, None) is None
+    ]
+    lacking = f"still lacks {', '.join(missing)}" if missing else "is still incomplete"
+    return (
+        f"The decoded credential {lacking} after dlt's configuration, so dlt would "
+        "load with Google's Application Default Credentials instead. Complete it "
+        "(client_email in the decoded credential, other fields there or under "
+        f"[destination.BlobFS.credentials]), {no_credential}"
+    )
+
 
 class AzureDestination(BlobStorageDestination):
     """Azure Blob Storage / ADLS Gen2 destination (``az://``, ``adls://``, ``abfss://``).
@@ -377,6 +494,34 @@ class BlobFSClient(dlt.destinations.impl.filesystem.filesystem.FilesystemClient)
 
 
 class BlobFS(dlt.destinations.filesystem):
+    #: The decoded ``type`` of a GCS credential the URI named (``""`` when it has
+    #: none), set by ``GCSDestination.dlt_dest``. ``None`` leaves dlt's fallback to
+    #: default credentials alone. It is an instance attribute rather than a
+    #: subclass, because the class name is dlt's config section and destination type.
+    _gcs_uri_credential_type: Optional[str] = None
+
     @property
     def client_class(self):
         return BlobFSClient
+
+    def configuration(self, initial_config, accept_partial: bool = False):
+        """Resolve the config as dlt does, then refuse a URI credential set aside.
+
+        dlt fills the fields a GCS credential lacks from its config, and only then
+        replaces an incomplete one with Application Default Credentials. It also
+        resolves whichever member of its credentials union config fields complete
+        first, so the config can supply a whole identity of either member. Checking
+        that the resolved identity is the URI's keeps the rest of that completion and
+        catches every replacement before any client exists, on every path that
+        resolves through here: ``client()``, the load step and dataset access.
+        """
+        config = super().configuration(initial_config, accept_partial=accept_partial)
+        credentials = config.credentials
+        decoded = self.config_params.get("credentials")
+        if self._gcs_uri_credential_type is not None and _gcs_uri_credential_set_aside(
+            decoded, credentials
+        ):
+            raise UnusedConnectorCredential(
+                "GCS", _gcs_refusal_detail(decoded, credentials)
+            )
+        return config
