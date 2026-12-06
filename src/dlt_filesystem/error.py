@@ -21,6 +21,21 @@ class UnknownConnectorOption(MissingConnectorOption):
         )
 
 
+class UnusedConnectorCredential(MissingConnectorOption):
+    """A credential the URI names that dlt would set aside for default credentials.
+
+    Raised when the destination's configuration resolves, before any client is
+    built. It subclasses :class:`MissingConnectorOption`, so a caller that handles
+    a URI whose options do not make up a usable connection catches it too.
+    """
+
+    def __init__(self, connector, detail):
+        Exception.__init__(
+            self,
+            f"{connector} would not use the credential the URI names. {detail}",
+        )
+
+
 class InvalidBlobTableError(Exception):
     def __init__(self, source):
         super().__init__(

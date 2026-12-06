@@ -157,7 +157,17 @@ credentials to dlt. In `.dlt/secrets.toml`, use
 set `DESTINATION__BLOBFS__CREDENTIALS__...` environment variables. With any other
 query parameters, missing or blank required URI credential options raise an
 error. Unset credential fields can still resolve from dlt's configuration,
-including fields inside decoded GCS credentials. The S3 destination also accepts
+including fields inside decoded GCS credentials, except the identity of a GCS
+credential the URI names: the `client_email` of a service account, or the
+`refresh_token` of an OAuth (`authorized_user`) credential. A GCS credential the URI
+names is used or refused: when the load starts, it raises an error if dlt would load
+with Google's Application Default Credentials, or with an identity the decoded JSON
+does not set, rather than the one it names. dlt resolves whichever kind of credential
+its configuration can complete, so the identity could otherwise come from service-account
+or OAuth fields there. JSON whose only credential is an OAuth access `token` is
+refused too, since the GCS filesystem drops an access token. A credential set only in
+dlt's configuration keeps dlt's own fallback to default credentials. The
+S3 destination also accepts
 `endpoint_url` and `region` without a key pair, as described under
 [S3 credentials](#s3-credentials).
 
