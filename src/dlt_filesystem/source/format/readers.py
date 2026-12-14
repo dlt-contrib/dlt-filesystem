@@ -890,8 +890,8 @@ def read_xml(
     arrives via the ``#tagname=<row-tag>`` URI fragment (the first consumer of the reader-hint
     channel). Without it the reader raises a clear ``MissingReaderOptionError``, never a bare
     ``AttributeError``. Each row element becomes a record (attributes under ``@name``, repeated
-    children as lists); see https://omniload.readthedocs.io/connect/format/xml.html
-    ``lxml`` is imported lazily.
+    children as lists). ``lxml`` is imported lazily. See
+    https://omniload.readthedocs.io/connect/format/xml.html
 
     Args:
         chunksize (int, optional): The number of records to load and yield at once, defaults to 1000.
