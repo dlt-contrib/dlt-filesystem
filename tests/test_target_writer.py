@@ -150,8 +150,8 @@ def test_write_yaml_without_pyyaml_names_the_install(tmp_path, monkeypatch):
     """The same install hint the reader gives, rather than a bare ImportError.
 
     PyYAML is an unconditional `dlt` dependency, so this branch is unreachable through
-    a real install; it exists so the writer keeps the contract `yaml.md` states for the
-    format as a whole.
+    a real install; it exists so the writer keeps the contract omniload's YAML page
+    states for the format as a whole: https://omniload.readthedocs.io/connect/format/yaml.html
     """
     monkeypatch.setitem(sys.modules, "yaml", None)
 

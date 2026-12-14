@@ -271,7 +271,7 @@ Available extras:
 ## Documentation
 
 See the omniload documentation for connection options and per-format reader hints:
-<https://omniload.readthedocs.io/supported-sources/filesystem.html>
+<https://omniload.readthedocs.io/connect/filesystem/filesystem.html>
 
 ## License
 

@@ -183,7 +183,8 @@ def test_read_with_invalid_option(tmp_path):
 
 
 def test_the_reader_is_whole_file(tmp_path):
-    """`filesystem.md` says so, and this is the fact behind it.
+    """The format routing table says so, and this is the fact behind it:
+    https://omniload.readthedocs.io/connect/filesystem/filesystem.html#file-format-routing
 
     Polars has no `scan_avro`, so `chunksize` bounds what a downstream step is handed
     at once and not what is held in memory. Pinned rather than commented, so the page's
@@ -231,11 +232,12 @@ def test_the_container_carries_every_type_the_page_tabulates(tmp_path):
     ]
 
 
-#: Every row of the type table on `docs/supported-sources/avro.md`, as (label, Avro field
-#: type, encoded value, loaded value). Built by hand rather than round-tripped, because
-#: half of these are types the writer side cannot produce: a `fixed`, an `enum`, a
-#: millisecond timestamp and a decimal carried in `fixed` bytes all reach a reader from
-#: other producers and from no test that writes its own fixture.
+#: Every row of the type table on omniload's Avro page, as (label, Avro field type,
+#: encoded value, loaded value): https://omniload.readthedocs.io/connect/format/avro.html
+#: Built by hand rather than round-tripped, because half of these are types the writer
+#: side cannot produce: a `fixed`, an `enum`, a millisecond timestamp and a decimal
+#: carried in `fixed` bytes all reach a reader from other producers and from no test
+#: that writes its own fixture.
 AVRO_TYPES = [
     ("int", "int", encode_avro_long(42), 42),
     ("long", "long", encode_avro_long(2**40), 2**40),

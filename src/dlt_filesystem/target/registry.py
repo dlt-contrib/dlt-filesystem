@@ -81,7 +81,8 @@ WRITER_REGISTRATIONS: tuple[WriterRegistration, ...] = (
     # set: `dlt` and `google-ads` both require it outright, so it arrives with any
     # install and the reader's `find_spec` gate never fires for it. `write_yaml` still
     # raises the install hint the reader gives if the import ever does fail, so the
-    # contract `docs/supported-sources/yaml.md` states holds in both directions.
+    # contract omniload's YAML page states holds in both directions:
+    # https://omniload.readthedocs.io/connect/format/yaml.html
     #
     # `yml` is the same format under the other common extension, and is an alias here
     # for the same reason it is one on the read side: the format is chosen from the
