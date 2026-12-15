@@ -864,7 +864,7 @@ def read_cbor(
     The source must be a **single top-level CBOR value**: an array yields one row per element
     and a single map yields one row. Files that concatenate several top-level CBOR objects are
     read only up to the first (a cbor2 limitation that cannot be detected), so write a
-    top-level array instead. See ``docs/supported-sources/cbor.md``.
+    top-level array instead. See https://omniload.readthedocs.io/connect/format/cbor.html
 
     Args:
         chunksize (int, optional): The number of records to load and yield at once, defaults to 1000.
@@ -890,7 +890,8 @@ def read_xml(
     arrives via the ``#tagname=<row-tag>`` URI fragment (the first consumer of the reader-hint
     channel). Without it the reader raises a clear ``MissingReaderOptionError``, never a bare
     ``AttributeError``. Each row element becomes a record (attributes under ``@name``, repeated
-    children as lists); see ``docs/supported-sources/xml.md``. ``lxml`` is imported lazily.
+    children as lists). ``lxml`` is imported lazily. See
+    https://omniload.readthedocs.io/connect/format/xml.html
 
     Args:
         chunksize (int, optional): The number of records to load and yield at once, defaults to 1000.
@@ -916,7 +917,7 @@ def read_yaml(
     and a malformed document raises instead of silently loading zero rows. Each YAML document
     becomes rows -- a top-level list expands to one row per element, any other document is one
     row -- and ``!!binary`` / ``!!set`` leaves are normalized to dlt-safe types. ``yaml`` is
-    imported lazily. See ``docs/supported-sources/yaml.md``.
+    imported lazily. See https://omniload.readthedocs.io/connect/format/yaml.html
 
     Args:
         chunksize (int, optional): The number of records to load and yield at once, defaults to 1000.

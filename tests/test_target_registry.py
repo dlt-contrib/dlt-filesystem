@@ -1,7 +1,7 @@
-"""Write-side registry: derivation, ambiguity rejection, and drift against the docs.
+"""Write-side registry: derivation, ambiguity rejection, and drift against the README.
 
 `test_target_local.py` covers URI/format resolution; this file covers the registry the
-resolver reads and the claims the documentation makes about it.
+resolver reads and the claims this package's README makes about it.
 """
 
 import re
@@ -20,13 +20,6 @@ from dlt_filesystem.target.registry import (
     _build_writer_map,
     supported_write_format_message,
     writer_for_format,
-)
-
-# The pages stay in the consumer's repository until this package has its own docs
-# project, so a standalone checkout has nothing to compare against and says so.
-DOCS = Path(__file__).resolve().parents[3] / "docs" / "supported-sources"
-needs_docs = pytest.mark.skipif(
-    not DOCS.is_dir(), reason=f"documentation tree not present at {DOCS}"
 )
 
 
@@ -104,93 +97,6 @@ def test_the_supported_format_message_names_the_advertised_set():
     assert "(got 'txt')" in message
 
 
-# --- documentation drift -------------------------------------------------------------
-#
-# Every place the docs state which formats `file://` writes, with the parser that reads
-# the claim back out. A new format then needs no edit here; a new *claim site* does, and
-# a stale claim at an existing site fails.
-
-
-def _matrix_write_formats() -> set[str]:
-    """Formats whose Write column is ticked in the filesystem format matrix.
-
-    A row is identified by its Read and Write cells both holding a tick or a cross,
-    which the header and separator rows do not, rather than by the format-hint cell
-    starting with `#`. Keying off the hint would silently ignore a ticked row whose
-    hint were spelled differently, and an ignored row is the one case where this test
-    could pass while the matrix is wrong.
-    """
-    marks = {"✅", "❌"}
-    formats = set()
-    for line in (DOCS / "filesystem.md").read_text().splitlines():
-        cells = [cell.strip() for cell in line.split("|")]
-        # | Format | Description | Extensions | Format hint | Read | Write |
-        if len(cells) != 8 or cells[5] not in marks or cells[6] not in marks:
-            continue
-        if cells[6] == "✅":
-            formats.add(cells[4].lstrip("#"))
-    return formats
-
-
-def _prose_formats(text: str) -> set[str]:
-    """Format names out of a comma/and-separated prose list, backticks optional."""
-    return {
-        token.strip("`. ").lower()
-        for token in re.split(r",|\band\b", text)
-        if token.strip()
-    }
-
-
-PROSE_CLAIMS = [
-    (
-        "filesystem.md",
-        r"Supported formats for write operations are currently ([^.]+)\.",
-    ),
-    (
-        "file.md",
-        r"Supported output formats\s+are ([^;]+);",
-    ),
-    (
-        "index.md",
-        r"Local files \(([^;]+) written;",
-    ),
-]
-
-
-@needs_docs
-def test_the_matrix_write_column_matches_the_registry():
-    assert _matrix_write_formats() == set(ADVERTISED_WRITE_FORMATS)
-
-
-@pytest.mark.parametrize(
-    ("page", "pattern"), PROSE_CLAIMS, ids=[c[0] for c in PROSE_CLAIMS]
-)
-@needs_docs
-def test_prose_claims_match_the_registry(page, pattern):
-    """A page that enumerates the write set in prose must enumerate the current one."""
-    text = (DOCS / page).read_text()
-    match = re.search(pattern, text, re.MULTILINE | re.DOTALL)
-    assert match, (
-        f"{page}: the write-format claim this test pins is gone; drop the entry"
-    )
-    assert _prose_formats(match.group(1)) == set(ADVERTISED_WRITE_FORMATS)
-
-
-@needs_docs
-def test_the_pages_that_stopped_naming_the_write_set_have_not_regrown_it():
-    """`yaml.md` and `xml.md` used to spell the write set out in passing, which is how
-    both came to name a stale one. They link the matrix instead now. This is a tripwire
-    for that one phrasing, not a general parser: a genuinely new claim site needs an
-    entry in PROSE_CLAIMS."""
-    stale = re.compile(r"writes\s+`csv`", re.IGNORECASE)
-    offenders = [
-        page.name
-        for page in sorted(DOCS.glob("*.md"))
-        if stale.search(page.read_text())
-    ]
-    assert offenders == []
-
-
 README = Path(__file__).resolve().parents[1] / "README.md"
 
 
@@ -198,7 +104,7 @@ def _readme_write_rows() -> list[list[str]]:
     """The format keys of every row the README's Formats table marks `Write: yes`.
 
     A row is identified by its Read and Write cells both holding `yes` or `no`, which
-    the header and separator rows do not, for the reason `_matrix_write_formats` gives:
+    the header and separator rows do not, rather than by the shape of the Keys cell:
     a ticked row this parser skipped is the one way the test could pass over a wrong
     table.
     """
@@ -215,9 +121,8 @@ def _readme_write_rows() -> list[list[str]]:
 
 
 def test_the_readme_write_column_matches_the_registry():
-    """This package's own README, so unlike the omniload pages above it is always
-    there to compare against. A writer registered without its row, or a row ticked
-    with no writer behind it, fails here rather than at whoever reads the table."""
+    """A writer registered without its README row, or a row ticked with no writer
+    behind it, fails here rather than at whoever reads the table."""
     rows = _readme_write_rows()
     assert rows, "found no ticked Write cell, so the parser no longer fits the table"
     assert {keys[0] for keys in rows} == set(ADVERTISED_WRITE_FORMATS)
