@@ -379,15 +379,13 @@ def test_an_export_matches_the_writer_output(tmp_path, monkeypatch, fmt):
 def test_the_json_backend_is_the_one_this_process_asked_for():
     """The export tests above run under both of dlt's JSON backends, because json and
     jsonl stream differently under each. dlt binds the backend when ``dlt.common`` is
-    first imported, so the second backend needs a process of its own."""
+    first imported, so the second backend needs a process of its own.
+
+    The default is named ``orjson`` whichever library is behind it: dlt 1.34 imports
+    the fork ``meteorjson`` in place of ``orjson`` and keeps the name."""
     from dlt.common import json as dlt_json
 
-    expected = os.environ.get("DLT_USE_JSON")
-    if expected is None:
-        if importlib.util.find_spec("orjson") is None:
-            pytest.skip("orjson is not installed, so the default is simplejson")
-        expected = "orjson"
-    assert dlt_json._impl_name == expected
+    assert dlt_json._impl_name == os.environ.get("DLT_USE_JSON", "orjson")
 
 
 @pytest.mark.skipif(

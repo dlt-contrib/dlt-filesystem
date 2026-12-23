@@ -132,12 +132,12 @@ def _reads_back_as(source, written) -> bool:
 def _keeps_the_number(source) -> str:
     """The destinations that write ``source`` as itself, for a refusal to name.
 
-    dlt's default JSON backend (orjson) writes an integer only from ``-(2**63)`` to
-    ``2**64-1`` and raises past that (``Integer exceeds 64-bit range``), and
-    MessagePack's integers span the same range, so for one outside it CBOR and YAML are
-    the ones named: CBOR writes an integer of any size as a bignum. The ``simplejson``
-    backend writes such an integer, but the hint cannot know which backend the next run
-    is configured with.
+    dlt's default JSON backend (``meteorjson`` from dlt 1.34, ``orjson`` before) writes
+    an integer only from ``-(2**63)`` to ``2**64-1`` and raises past that (``Integer
+    exceeds 64-bit range``), and MessagePack's integers span the same range, so for one
+    outside it CBOR and YAML are the ones named: CBOR writes an integer of any size as a
+    bignum. The ``simplejson`` backend writes such an integer, but the hint cannot know
+    which backend the next run is configured with.
     """
     if isinstance(source, int) and not _fits_64_bits(source):
         return "a CBOR or YAML destination, which keep"
