@@ -552,9 +552,10 @@ def test_the_rounding_check_writes_a_large_integer_as_itself(tmp_path):
 
 @pytest.mark.parametrize("number", [2**64, -(2**63) - 1], ids=["above", "below"])
 def test_a_number_past_64_bits_is_pointed_at_cbor_and_yaml_alone(tmp_path, number):
-    """dlt's default JSON backend (orjson) raises past 64 bits and MessagePack has no
-    encoding for them, so a refusal naming either would send the operator to a
-    destination that fails the same load. The first value past each end."""
+    """dlt's default JSON backend (meteorjson from dlt 1.34, orjson before) raises past
+    64 bits and MessagePack has no encoding for them, so a refusal naming either would
+    send the operator to a destination that fails the same load. The first value past
+    each end."""
     with pytest.raises(ValueError) as excinfo:
         writer_for_format("parquet")(
             str(tmp_path / "out.parquet"), [{"v": [number]}, {"v": [0.5]}]
